@@ -1,11 +1,12 @@
-import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
+import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import { sql } from 'drizzle-orm';
+import { etag } from 'hono/etag';
 
 import type { AppVariables } from '../auth/middleware.js';
-import { loadConfig } from '../config.js';
 import { db } from '../db/client.js';
 import { requestIdOf } from '../http/errors.js';
 import { apiInfoSchema, healthSchema } from '../http/schemas.js';
+import { demoAssets, demoPage } from '../http/static.js';
 import { logger } from '../logger.js';
 import { version } from '../version.js';
 
@@ -13,13 +14,18 @@ const infoRoute = createRoute({
   method: 'get',
   path: '/',
   tags: ['Meta'],
-  summary: 'API info',
+  summary: 'Demo page or API info',
+  description:
+    'Serves the interactive demo page. Send Accept: application/json for the service name and links instead.',
   responses: {
     200: {
-      description: 'Service name and links to docs, the OpenAPI document, and the health check.',
+      description: 'The demo page, or the service name with links to docs, the OpenAPI document, and the health check.',
       content: {
         'application/json': {
           schema: apiInfoSchema,
+        },
+        'text/html': {
+          schema: z.string(),
         },
       },
     },
@@ -49,7 +55,13 @@ export function createMetaRouter(): OpenAPIHono<{ Variables: AppVariables }> {
   const router = new OpenAPIHono<{ Variables: AppVariables }>();
 
   router.openapi(infoRoute, (c) => {
-    const config = loadConfig();
+    c.header('Vary', 'Accept', { append: true });
+    const accept = c.req.header('accept') ?? '';
+    if (!accept.includes('application/json') || accept.includes('text/html')) {
+      c.header('Cache-Control', 'no-cache');
+      return c.html(demoPage, 200);
+    }
+
     return c.json(
       {
         name: 'Short Links & Click Analytics API',
@@ -57,8 +69,6 @@ export function createMetaRouter(): OpenAPIHono<{ Variables: AppVariables }> {
         docs: '/docs',
         openapi: '/openapi.json',
         health: '/healthz',
-        region: config.UNKEY_REGION,
-        deploymentId: config.UNKEY_DEPLOYMENT_ID ?? null,
       },
       200,
     );
@@ -74,6 +84,12 @@ export function createMetaRouter(): OpenAPIHono<{ Variables: AppVariables }> {
       return c.json({ status: 'ok' as const, database: 'down' as const, uptimeSeconds }, 200);
     }
   });
+
+  for (const [path, asset] of Object.entries(demoAssets)) {
+    router.get(path, etag(), (c) =>
+      c.body(asset.body, 200, { 'Content-Type': asset.type, 'Cache-Control': 'no-cache' }),
+    );
+  }
 
   return router;
 }

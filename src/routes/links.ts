@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
-import { and, desc, eq, gte, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import {
   LINKS_READ,
@@ -8,9 +8,8 @@ import {
   type AppVariables,
 } from '../auth/middleware.js';
 import { db } from '../db/client.js';
-import { containsPattern, decodeCursor, olderThan, pageOf } from '../db/pagination.js';
-import { linkClicks, links, type LinkClickRow, type LinkRow } from '../db/schema.js';
-import { generateShortCode, type DeviceCategory } from '../http/analytics.js';
+import { links } from '../db/schema.js';
+import { generateShortCode } from '../http/analytics.js';
 import {
   conflict,
   isUniqueViolation,
@@ -30,49 +29,9 @@ import {
   problemSchema,
   updateLinkBodySchema,
 } from '../http/schemas.js';
+import { clickCountsFor, postgresReader, presentLink } from '../links/reader.js';
 
-function presentLink(row: LinkRow, clickCount: number) {
-  return {
-    id: row.id,
-    code: row.code,
-    shortPath: `/r/${row.code}`,
-    targetUrl: row.targetUrl,
-    title: row.title,
-    tags: row.tags,
-    enabled: row.enabled,
-    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
-    createdBy: row.createdBy,
-    clickCount,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function presentClick(row: LinkClickRow) {
-  const device: DeviceCategory =
-    row.device === 'desktop' || row.device === 'mobile' || row.device === 'bot' ? row.device : 'other';
-  return {
-    id: row.id,
-    linkId: row.linkId,
-    refererHost: row.refererHost,
-    device,
-    clickedAt: row.clickedAt.toISOString(),
-  };
-}
-
-async function clickCountsFor(linkIds: string[]): Promise<Map<string, number>> {
-  if (linkIds.length === 0) return new Map();
-  const rows = await db
-    .select({
-      linkId: linkClicks.linkId,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(linkClicks)
-    .where(inArray(linkClicks.linkId, linkIds))
-    .groupBy(linkClicks.linkId);
-
-  return new Map(rows.map((row) => [row.linkId, Number(row.count)]));
-}
+const reader = postgresReader();
 
 const security = [{ BearerAuth: [] }];
 
@@ -359,60 +318,11 @@ export function createLinksRouter(): OpenAPIHono<{ Variables: AppVariables }> {
   });
 
   router.openapi(listLinksRoute, async (c) => {
-    const query = c.req.valid('query');
-    const conditions: SQL[] = [];
-
-    if (query.cursor) {
-      const cursor = decodeCursor(query.cursor);
-      conditions.push(olderThan(links.createdAt, links.id, cursor));
-    }
-
-    if (query.enabled !== undefined) {
-      conditions.push(eq(links.enabled, query.enabled));
-    }
-
-    if (query.tag) {
-      conditions.push(sql`${query.tag} = ANY(${links.tags})`);
-    }
-
-    if (query.q) {
-      const pattern = containsPattern(query.q);
-      const searchClause = or(
-        ilike(links.code, pattern),
-        ilike(links.title, pattern),
-        ilike(links.targetUrl, pattern),
-      );
-      if (searchClause) conditions.push(searchClause);
-    }
-
-    const rows = await db
-      .select()
-      .from(links)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(links.createdAt), desc(links.id))
-      .limit(query.limit + 1);
-
-    const page = pageOf(rows, query.limit, (row) => ({ timestamp: row.createdAt, id: row.id }));
-    const counts = await clickCountsFor(page.data.map((row) => row.id));
-
-    return c.json(
-      {
-        data: page.data.map((row) => presentLink(row, counts.get(row.id) ?? 0)),
-        nextCursor: page.nextCursor,
-        hasMore: page.hasMore,
-      },
-      200,
-    );
+    return c.json(await reader.listLinks(c.req.valid('query')), 200);
   });
 
   router.openapi(getLinkRoute, async (c) => {
-    const { id } = c.req.valid('param');
-    const [link] = await db.select().from(links).where(eq(links.id, id)).limit(1);
-    if (!link) {
-      throw notFound(`Short link '${id}' was not found`);
-    }
-    const counts = await clickCountsFor([link.id]);
-    return c.json(presentLink(link, counts.get(link.id) ?? 0), 200);
+    return c.json(await reader.getLink(c.req.valid('param').id), 200);
   });
 
   router.openapi(updateLinkRoute, async (c) => {
@@ -454,127 +364,11 @@ export function createLinksRouter(): OpenAPIHono<{ Variables: AppVariables }> {
   });
 
   router.openapi(linkStatsRoute, async (c) => {
-    const { id } = c.req.valid('param');
-    const [link] = await db
-      .select({ id: links.id, code: links.code })
-      .from(links)
-      .where(eq(links.id, id))
-      .limit(1);
-
-    if (!link) {
-      throw notFound(`Short link '${id}' was not found`);
-    }
-
-    const now = Date.now();
-    const cutoff24hIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-    const cutoff7dIso = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const cutoff30d = new Date(now - 30 * 24 * 60 * 60 * 1000);
-    const cutoff30dIso = cutoff30d.toISOString();
-
-    const dayExpr = sql<string>`to_char(${linkClicks.clickedAt} at time zone 'UTC', 'YYYY-MM-DD')`;
-    const refererExpr = sql<string>`coalesce(${linkClicks.refererHost}, 'direct')`;
-
-    const [[totals], dailyRows, refererRows, deviceRows] = await Promise.all([
-      db
-        .select({
-          totalClicks: sql<number>`count(*)::int`,
-          clicks24h: sql<number>`count(*) filter (where ${linkClicks.clickedAt} >= ${cutoff24hIso}::timestamptz)::int`,
-          clicks7d: sql<number>`count(*) filter (where ${linkClicks.clickedAt} >= ${cutoff7dIso}::timestamptz)::int`,
-          clicks30d: sql<number>`count(*) filter (where ${linkClicks.clickedAt} >= ${cutoff30dIso}::timestamptz)::int`,
-        })
-        .from(linkClicks)
-        .where(eq(linkClicks.linkId, id)),
-      db
-        .select({
-          date: dayExpr,
-          clicks: sql<number>`count(*)::int`,
-        })
-        .from(linkClicks)
-        .where(and(eq(linkClicks.linkId, id), gte(linkClicks.clickedAt, cutoff30d)))
-        .groupBy(dayExpr)
-        .orderBy(dayExpr),
-      db
-        .select({
-          host: refererExpr,
-          clicks: sql<number>`count(*)::int`,
-        })
-        .from(linkClicks)
-        .where(eq(linkClicks.linkId, id))
-        .groupBy(refererExpr)
-        .orderBy(sql`count(*) desc`, refererExpr)
-        .limit(10),
-      db
-        .select({
-          device: linkClicks.device,
-          clicks: sql<number>`count(*)::int`,
-        })
-        .from(linkClicks)
-        .where(eq(linkClicks.linkId, id))
-        .groupBy(linkClicks.device),
-    ]);
-
-    const devices = { desktop: 0, mobile: 0, bot: 0, other: 0 };
-    for (const row of deviceRows) {
-      const count = Number(row.clicks);
-      if (row.device === 'desktop') devices.desktop = count;
-      else if (row.device === 'mobile') devices.mobile = count;
-      else if (row.device === 'bot') devices.bot = count;
-      else devices.other += count;
-    }
-
-    return c.json(
-      {
-        linkId: link.id,
-        code: link.code,
-        totalClicks: Number(totals?.totalClicks ?? 0),
-        clicks24h: Number(totals?.clicks24h ?? 0),
-        clicks7d: Number(totals?.clicks7d ?? 0),
-        clicks30d: Number(totals?.clicks30d ?? 0),
-        daily: dailyRows.map((row) => ({ date: row.date, clicks: Number(row.clicks) })),
-        topReferers: refererRows.map((row) => ({ host: row.host, clicks: Number(row.clicks) })),
-        devices,
-      },
-      200,
-    );
+    return c.json(await reader.getStats(c.req.valid('param').id), 200);
   });
 
   router.openapi(listClicksRoute, async (c) => {
-    const { id } = c.req.valid('param');
-    const query = c.req.valid('query');
-
-    const [link] = await db
-      .select({ id: links.id })
-      .from(links)
-      .where(eq(links.id, id))
-      .limit(1);
-
-    if (!link) {
-      throw notFound(`Short link '${id}' was not found`);
-    }
-
-    const conditions: SQL[] = [eq(linkClicks.linkId, id)];
-    if (query.cursor) {
-      const cursor = decodeCursor(query.cursor);
-      conditions.push(olderThan(linkClicks.clickedAt, linkClicks.id, cursor));
-    }
-
-    const rows = await db
-      .select()
-      .from(linkClicks)
-      .where(and(...conditions))
-      .orderBy(desc(linkClicks.clickedAt), desc(linkClicks.id))
-      .limit(query.limit + 1);
-
-    const page = pageOf(rows, query.limit, (row) => ({ timestamp: row.clickedAt, id: row.id }));
-
-    return c.json(
-      {
-        data: page.data.map(presentClick),
-        nextCursor: page.nextCursor,
-        hasMore: page.hasMore,
-      },
-      200,
-    );
+    return c.json(await reader.listClicks(c.req.valid('param').id, c.req.valid('query')), 200);
   });
 
   return router;

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0c0b0a" />
+    <meta name="description" content="A short links and click analytics API built with Hono and Postgres. Explore it live with sample data." />
+    <title>Short Links &amp; Click Analytics API</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23ff6a2b'/%3E%3Cpath d='M9 17 15 7' stroke='%23160a04' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/demo/app.css" />
+    <script type="module" src="/demo/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" /><path d="M9 17 15 7" /></svg>
+        Short Links
+      </a>
+      <nav aria-label="API">
+        <a href="/docs">API docs</a>
+        <a href="/openapi.json">openapi.json</a>
+        <a href="https://github.com/unkey-templates/hono">Source</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Short links that report every click</h1>
+          <p>A Hono and Postgres API you can fork. Pick a link and watch the requests behind it.</p>
+        </div>
+        <p class="source" id="source" role="status">Loading sample data</p>
+      </div>
+
+      <div class="workspace">
+        <section class="panel links" aria-labelledby="links-title">
+          <div class="panel-head">
+            <h2 id="links-title">Links</h2>
+            <span class="count" id="link-count"></span>
+          </div>
+          <label class="search">
+            <span class="sr-only">Search links</span>
+            <input id="search" type="search" placeholder="Search code, title, or URL" autocomplete="off" spellcheck="false" maxlength="200" />
+          </label>
+          <ul id="link-list" class="link-list"></ul>
+        </section>
+
+        <section class="panel detail" id="detail" aria-label="Link analytics" aria-busy="true">
+          <div class="detail-head">
+            <div class="detail-name">
+              <h2 id="detail-code">&nbsp;</h2>
+              <a id="detail-target" class="target" rel="noreferrer" target="_blank"></a>
+            </div>
+            <a id="open-link" class="button" target="_blank" hidden>Open short link</a>
+          </div>
+
+          <dl class="totals">
+            <div><dt>Last 30 days</dt><dd id="total-30d">-</dd></div>
+            <div><dt>Last 7 days</dt><dd id="total-7d">-</dd></div>
+            <div><dt>Last 24 hours</dt><dd id="total-24h">-</dd></div>
+            <div><dt>All time</dt><dd id="total-all">-</dd></div>
+          </dl>
+
+          <figure class="daily">
+            <figcaption>Clicks per day <span>UTC, last 30 days</span></figcaption>
+            <div class="plot" id="plot"></div>
+            <div class="axis" id="axis" aria-hidden="true"></div>
+          </figure>
+
+          <div class="breakdowns">
+            <section aria-labelledby="referers-title">
+              <h3 id="referers-title">Top referrers</h3>
+              <ul class="bars" id="referers"></ul>
+            </section>
+            <section aria-labelledby="devices-title">
+              <h3 id="devices-title">Devices</h3>
+              <ul class="bars" id="devices"></ul>
+            </section>
+          </div>
+        </section>
+
+        <section class="panel explorer" aria-labelledby="explorer-title">
+          <div class="panel-head">
+            <h2 id="explorer-title">API explorer</h2>
+            <span class="count">Read only</span>
+          </div>
+          <ul class="endpoints" id="endpoints"></ul>
+          <div class="response-head">
+            <span class="status" id="response-status" role="status">...</span>
+            <span id="response-meta"></span>
+            <button class="copy" id="copy" type="button">Copy curl</button>
+          </div>
+          <pre class="response" id="response" tabindex="0" aria-label="Response body"></pre>
+          <p class="note" id="note"></p>
+        </section>
+      </div>
+    </main>
+    <div class="tooltip" id="tooltip" hidden></div>
+    <noscript><p class="noscript">This demo needs JavaScript. The API itself is documented at <a href="/docs">/docs</a>.</p></noscript>
+  </body>
+</html>

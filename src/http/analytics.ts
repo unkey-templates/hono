@@ -40,3 +40,13 @@ export function classifyDevice(userAgent: string | undefined): DeviceCategory {
   if (DESKTOP_PATTERN.test(userAgent)) return 'desktop';
   return 'other';
 }
+
+export function toDevice(value: string): DeviceCategory {
+  return value === 'desktop' || value === 'mobile' || value === 'bot' ? value : 'other';
+}
+
+export function countDevices(rows: { device: string; clicks: number }[]): Record<DeviceCategory, number> {
+  const devices = { desktop: 0, mobile: 0, bot: 0, other: 0 };
+  for (const row of rows) devices[toDevice(row.device)] += Number(row.clicks);
+  return devices;
+}

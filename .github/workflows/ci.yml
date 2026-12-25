@@ -81,5 +81,5 @@ jobs:
       - run: npm run build
       - run: npm run db:migrate
       - run: npm run db:seed
-      - name: Start the server and check /, /healthz, /openapi.json, /docs, /v1/links, and /r/:code
+      - name: Start the server and check /, /demo/links, /healthz, /openapi.json, /docs, /v1/links, and /r/:code
         run: node scripts/smoke.mjs

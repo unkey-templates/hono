@@ -48,9 +48,26 @@ async function run() {
 
   const rootRes = await fetch(`${baseUrl}/`);
   assert(rootRes.status === 200, `GET / expected 200, got ${rootRes.status}`);
-  const rootBody = await rootRes.json();
-  assert(rootBody.docs === '/docs', 'GET / missing docs link');
-  console.log('OK   / 200');
+  const rootHtml = await rootRes.text();
+  assert(rootHtml.includes('href="/docs"'), 'GET / missing docs link');
+  for (const asset of ['/demo/app.css', '/demo/app.js']) {
+    assert(rootHtml.includes(asset), `GET / missing ${asset}`);
+    const assetRes = await fetch(`${baseUrl}${asset}`);
+    assert(assetRes.status === 200, `GET ${asset} expected 200, got ${assetRes.status}`);
+  }
+  console.log('OK   / 200 (demo page and assets)');
+
+  const infoRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'application/json' } });
+  const infoBody = await infoRes.json();
+  assert(infoBody.docs === '/docs', 'GET / as JSON missing docs link');
+  console.log('OK   / 200 (JSON)');
+
+  const demoRes = await fetch(`${baseUrl}/demo/links`);
+  assert(demoRes.status === 200, `GET /demo/links expected 200, got ${demoRes.status}`);
+  assert(demoRes.headers.get('x-demo-source') === 'postgres', 'GET /demo/links expected seeded Postgres rows');
+  const demoBody = await demoRes.json();
+  assert(demoBody.data.length > 0, 'GET /demo/links expected sample links');
+  console.log(`OK   /demo/links 200 without a key (${demoBody.data.length} links)`);
 
   const healthRes = await fetch(`${baseUrl}/healthz`);
   assert(healthRes.status === 200, `GET /healthz expected 200, got ${healthRes.status}`);

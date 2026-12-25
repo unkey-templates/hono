@@ -4,7 +4,8 @@ A fork-ready Hono and TypeScript REST API for short links and click analytics. I
 
 Use it as a production short-link service, a lightweight analytics backend, or a clean starting point for a Hono API on Node.js: cursor pagination, filtering, structured pino JSON logs, a health check that reports Postgres without restarting the app when the database is down, and graceful shutdown that closes the HTTP server and the database pool.
 
-- `GET /` returns the service name, version, and links to `/docs`, `/openapi.json`, and `/healthz`
+- `GET /` is an interactive demo: sample links, their click analytics, and a live response for every read endpoint, with no API key needed
+- `GET /demo/links` and the routes under it serve that sample data publicly and read-only
 - `GET /healthz` returns 200 JSON with `status`, `database` (`up` or `down`), and `uptimeSeconds`
 - `GET /openapi.json` is the OpenAPI 3.1 spec, and `GET /docs` renders it with Scalar
 - `GET /r/:code` resolves a short link, records a click (referer host and device category), and redirects with 302
@@ -15,11 +16,13 @@ Use it as a production short-link service, a lightweight analytics backend, or a
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/` | Service metadata and links to docs, OpenAPI, and health check. |
+| GET | `/` | Demo page. Returns service metadata as JSON when you send `Accept: application/json`. |
 | GET | `/healthz` | Process health and Postgres status (`up` or `down`) plus `uptimeSeconds`. |
 | GET | `/openapi.json` | OpenAPI 3.1 specification generated from Zod schemas. |
 | GET | `/docs` | Interactive Scalar API reference. |
 | GET | `/r/:code` | Public redirect. Records a click and returns 302, 404 if missing or disabled, 410 if expired. |
+| GET | `/demo/links` | Public sample links. Same parameters and response as `/v1/links`. |
+| GET | `/demo/links/:id` | One sample link. `/stats` and `/clicks` work here too. |
 | POST | `/v1/links` | Create a short link with a custom or auto-generated 7-character code. |
 | GET | `/v1/links` | List short links with cursor pagination and `tag`, `enabled`, and `q` filters. |
 | GET | `/v1/links/:id` | Read a short link with its total `clickCount`. |
@@ -32,7 +35,15 @@ List responses look like `{ "data": [], "nextCursor": null, "hasMore": false }`.
 
 GET routes under `/v1` require `links.read`. POST, PATCH, and DELETE require `links.write`. A missing or malformed `X-Unkey-Principal` receives 401. A key without the required permission receives 403. Validation failures receive 422. Unknown records receive 404. Duplicate short codes receive 409. Expired redirects receive 410. A write body that is not `application/json` receives 415, and one over 100 KB receives 413. Every error response uses `application/problem+json` with `type`, `title`, `status`, `detail`, `instance`, `requestId`, and `errors`. Responses under `/v1` and `/r/:code` carry `Cache-Control: no-store`.
 
-`npm run db:seed` inserts three sample links and sample click events. It is idempotent and safe to run again. It does not create API keys.
+`npm run db:seed` inserts nine sample links and about 60 days of sample clicks. Running it again adds no duplicates and moves the sample clicks up to the current time. It leaves your own links alone and does not create API keys.
+
+## Demo page
+
+The page at `/` lives in `public/` as plain HTML, CSS, and JavaScript. It calls the `/demo` routes, which run the same queries as `/v1` but only return links the seed created (`created_by` is `seed`). Links you create through `/v1` never appear there.
+
+When Postgres has fewer than 100 sample clicks from the last seven days, `/demo` answers from the same dataset built into the app, so the page works before you seed and after the seed gets old. The `X-Demo-Source` response header says `postgres` or `sample`. Run `npm run db:seed` again to refresh the Postgres copy.
+
+To remove the demo, delete `public/`, `src/http/static.ts`, `src/routes/demo.ts`, and `src/demo/sample-reader.ts`, then drop their uses in `src/app.ts` and `src/routes/meta.ts`.
 
 ## Deploy to Unkey
 
@@ -99,7 +110,7 @@ unkey deployments create --project=short-links --app=web --environment=productio
 
 ### Key Auth on the v1 routes
 
-Create a keyspace and API keys with `links.read` and `links.write` permissions in Unkey, then attach a Key Auth gateway policy to `/v1/`. Public routes (`/`, `/healthz`, `/openapi.json`, `/docs`, and `/r/:code`) stay open so visitors can follow short links without an API key:
+Create a keyspace and API keys with `links.read` and `links.write` permissions in Unkey, then attach a Key Auth gateway policy to `/v1/`. Public routes (`/`, `/demo/*`, `/healthz`, `/openapi.json`, `/docs`, and `/r/:code`) stay open so visitors can follow short links without an API key:
 
 ```bash
 POLICY='[{"name":"Key auth for /v1","enabled":true,"match":[{"path":{"path":{"prefix":"/v1/"}}}],"keyauth":{"keyspaces":["<keyspace id>"],"locations":[{"bearer":{}}],"credits":0}}]'

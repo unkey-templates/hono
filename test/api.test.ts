@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js';
 import { closeDb, db } from '../src/db/client.js';
 import { linkClicks, links } from '../src/db/schema.js';
 import { seed } from '../src/db/seed.js';
+import type { ClickList, Link, LinkList, LinkStats } from '../src/links/reader.js';
 
 const app = createApp();
 
@@ -55,8 +56,26 @@ afterAll(async () => {
 });
 
 describe('Meta, OpenAPI, and Docs', () => {
-  it('serves API info at GET /', async () => {
-    const res = await app.request('/');
+  it('serves the demo page and its assets at GET /', async () => {
+    const res = await app.request('/', { headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(res.headers.get('vary')).toContain('Accept');
+    const html = await res.text();
+    expect(html).toContain('href="/docs"');
+    expect(html).toContain('href="/openapi.json"');
+
+    const assets = [...html.matchAll(/(?:src|href)="(\/demo\/[^"]+)"/g)].map((match) => match[1] ?? '');
+    expect(assets.sort()).toEqual(['/demo/app.css', '/demo/app.js']);
+    for (const asset of assets) {
+      const assetRes = await app.request(asset);
+      expect(assetRes.status).toBe(200);
+      expect(assetRes.headers.get('content-type')).toMatch(/text\/(css|javascript)/);
+    }
+  });
+
+  it('serves API info at GET / for JSON clients, without runtime metadata', async () => {
+    const res = await app.request('/', { headers: { Accept: 'application/json' } });
     expect(res.status).toBe(200);
     expect(res.headers.get('x-request-id')).toBeTruthy();
     const body = (await res.json()) as Record<string, unknown>;
@@ -64,6 +83,8 @@ describe('Meta, OpenAPI, and Docs', () => {
     expect(body.docs).toBe('/docs');
     expect(body.openapi).toBe('/openapi.json');
     expect(body.health).toBe('/healthz');
+    expect(body).not.toHaveProperty('region');
+    expect(body).not.toHaveProperty('deploymentId');
   });
 
   it('serves health check with database up and uptimeSeconds', async () => {
@@ -428,18 +449,121 @@ describe('Public redirect and click analytics', () => {
   });
 });
 
+describe('Public demo', () => {
+  async function demo<T>(path: string) {
+    const res = await app.request(`/demo${path}`);
+    expect(res.status).toBe(200);
+    return { source: res.headers.get('x-demo-source'), body: (await res.json()) as T };
+  }
+
+  async function readAll() {
+    const list = await demo<LinkList>('/links');
+    const busiest = list.body.data.find((link) => link.code === 'unkey-docs');
+    if (!busiest) throw new Error('unkey-docs is missing from the demo');
+    const link = await demo<Link>(`/links/${busiest.id}`);
+    const stats = await demo<LinkStats>(`/links/${busiest.id}/stats`);
+    const clicks = await demo<ClickList>(`/links/${busiest.id}/clicks?limit=5`);
+    return { list, link, stats, clicks };
+  }
+
+  it('serves built-in sample data without a key when the database is empty', async () => {
+    const { list, link, stats, clicks } = await readAll();
+    expect(list.source).toBe('sample');
+    expect(list.body.data).toHaveLength(9);
+    expect(link.body.clickCount).toBe(stats.body.totalClicks);
+    expect(stats.body.clicks30d).toBeGreaterThan(stats.body.clicks7d);
+    expect(stats.body.daily.length).toBeGreaterThanOrEqual(30);
+    expect(stats.body.daily.reduce((sum, day) => sum + day.clicks, 0)).toBe(stats.body.clicks30d);
+    expect(clicks.body.data).toHaveLength(5);
+
+    const next = await demo<ClickList>(
+      `/links/${link.body.id}/clicks?limit=5&cursor=${clicks.body.nextCursor}`,
+    );
+    const ids = [...clicks.body.data, ...next.body.data].map((click) => click.id);
+    expect(new Set(ids).size).toBe(10);
+  });
+
+  it('gives the same answers from seeded Postgres rows', async () => {
+    const builtIn = await readAll();
+    await seed();
+    const seeded = await readAll();
+
+    expect(seeded.list.source).toBe('postgres');
+    expect(seeded.list.body.data.map((link) => [link.code, link.clickCount])).toEqual(
+      builtIn.list.body.data.map((link) => [link.code, link.clickCount]),
+    );
+    expect(seeded.stats.body.topReferers).toEqual(builtIn.stats.body.topReferers);
+    expect(seeded.stats.body.devices).toEqual(builtIn.stats.body.devices);
+    expect(seeded.stats.body.totalClicks).toBe(builtIn.stats.body.totalClicks);
+  });
+
+  it('filters like /v1/links from both sources', async () => {
+    for (const source of ['sample', 'postgres']) {
+      if (source === 'postgres') await seed();
+      const byQuery = await demo<LinkList>('/links?q=DRIZZLE');
+      expect(byQuery.source).toBe(source);
+      expect(byQuery.body.data.map((link) => link.code)).toEqual(['drizzle-start']);
+      const disabled = await demo<LinkList>('/links?enabled=false');
+      expect(disabled.body.data.map((link) => link.code)).toEqual(['node-24']);
+      const page1 = await demo<LinkList>('/links?limit=4');
+      const page2 = await demo<LinkList>(`/links?limit=20&cursor=${page1.body.nextCursor}`);
+      expect(page1.body.data).toHaveLength(4);
+      expect(page2.body.data).toHaveLength(5);
+    }
+  });
+
+  it('never exposes links created through the API', async () => {
+    await seed();
+    const createRes = await jsonRequest('/v1/links', {
+      method: 'POST',
+      headers: READ_WRITE,
+      body: { code: 'private-1', targetUrl: 'https://example.com/private' },
+    });
+    const created = (await createRes.json()) as Link;
+
+    const list = await demo<LinkList>('/links?limit=100');
+    expect(list.source).toBe('postgres');
+    expect(list.body.data.map((link) => link.code)).not.toContain('private-1');
+    for (const suffix of ['', '/stats', '/clicks']) {
+      const res = await app.request(`/demo/links/${created.id}${suffix}`);
+      expect(res.status).toBe(404);
+    }
+  });
+
+  it('has no write routes, and /v1 writes still need a principal', async () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    for (const [method, path] of [
+      ['POST', '/links'],
+      ['PATCH', `/links/${id}`],
+      ['DELETE', `/links/${id}`],
+    ] as const) {
+      const body = method === 'DELETE' ? undefined : { targetUrl: 'https://example.com' };
+      expect((await jsonRequest(`/demo${path}`, { method, body })).status).toBe(404);
+      expect((await jsonRequest(`/v1${path}`, { method, body })).status).toBe(401);
+    }
+  });
+});
+
 describe('Idempotent seed', () => {
-  it('inserts sample data once and is safe to re-run', async () => {
+  it('is safe to re-run and leaves links it does not own alone', async () => {
+    await jsonRequest('/v1/links', {
+      method: 'POST',
+      headers: READ_WRITE,
+      body: { code: 'unkey-home', targetUrl: 'https://example.com/mine' },
+    });
+
     await seed();
     const firstLinks = await db.select().from(links);
     const firstClicks = await db.select().from(linkClicks);
-    expect(firstLinks.length).toBe(3);
-    expect(firstClicks.length).toBe(12);
+    expect(firstLinks).toHaveLength(9);
+    expect(firstClicks.length).toBeGreaterThan(1000);
 
     await seed();
-    const secondLinks = await db.select().from(links);
-    const secondClicks = await db.select().from(linkClicks);
-    expect(secondLinks.length).toBe(3);
-    expect(secondClicks.length).toBe(12);
+    expect(await db.select().from(links)).toHaveLength(9);
+    expect(await db.select().from(linkClicks)).toHaveLength(firstClicks.length);
+
+    const [mine] = await db.select().from(links).where(eq(links.code, 'unkey-home'));
+    expect(mine?.targetUrl).toBe('https://example.com/mine');
+    expect(firstClicks.some((click) => click.linkId === mine?.id)).toBe(false);
   });
 });

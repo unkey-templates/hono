@@ -1,84 +1,47 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
+import { buildSampleDataset, SAMPLE_OWNER } from '../demo/dataset.js';
 import { closeDb, db } from './client.js';
 import { linkClicks, links } from './schema.js';
 
-const SAMPLE_LINKS = [
-  {
-    code: 'unkey-docs',
-    targetUrl: 'https://www.unkey.com/docs/compute',
-    title: 'Unkey Compute Docs',
-    tags: ['docs', 'compute'],
-    enabled: true,
-    createdBy: 'seed',
-  },
-  {
-    code: 'hono-guide',
-    targetUrl: 'https://hono.dev/docs/',
-    title: 'Hono Framework Documentation',
-    tags: ['docs', 'hono'],
-    enabled: true,
-    createdBy: 'seed',
-  },
-  {
-    code: 'unkey-home',
-    targetUrl: 'https://www.unkey.com',
-    title: 'Unkey Homepage',
-    tags: ['marketing'],
-    enabled: true,
-    createdBy: 'seed',
-  },
-];
+const BATCH_SIZE = 1_000;
 
+/**
+ * Inserts the sample links and clicks. Running it again adds no duplicates: it moves the
+ * sample timestamps up to now. A code already taken by someone else's link is left alone.
+ */
 export async function seed(): Promise<void> {
-  const now = Date.now();
-  const hour = 60 * 60 * 1000;
-  const day = 24 * hour;
+  const dataset = buildSampleDataset(new Date());
 
-  for (const sample of SAMPLE_LINKS) {
-    await db
-      .insert(links)
-      .values(sample)
-      .onConflictDoNothing({ target: links.code });
-
-    const [link] = await db.select().from(links).where(eq(links.code, sample.code)).limit(1);
-    if (!link) continue;
-
-    const existingClicks = await db
-      .select({ id: linkClicks.id })
-      .from(linkClicks)
-      .where(eq(linkClicks.linkId, link.id))
-      .limit(1);
-
-    if (existingClicks.length === 0) {
-      await db.insert(linkClicks).values([
-        {
-          linkId: link.id,
-          refererHost: 'github.com',
-          device: 'desktop',
-          clickedAt: new Date(now - 2 * hour),
-        },
-        {
-          linkId: link.id,
-          refererHost: 'x.com',
-          device: 'mobile',
-          clickedAt: new Date(now - 10 * hour),
-        },
-        {
-          linkId: link.id,
-          refererHost: null,
-          device: 'desktop',
-          clickedAt: new Date(now - 3 * day),
-        },
-        {
-          linkId: link.id,
-          refererHost: 'news.ycombinator.com',
-          device: 'bot',
-          clickedAt: new Date(now - 12 * day),
-        },
-      ]);
+  await db.transaction(async (tx) => {
+    const idBySampleId = new Map<string, string>();
+    for (const sample of dataset.links) {
+      const [link] = await tx
+        .insert(links)
+        .values(sample)
+        .onConflictDoUpdate({
+          target: links.code,
+          set: { createdAt: sample.createdAt },
+          setWhere: eq(links.createdBy, SAMPLE_OWNER),
+        })
+        .returning({ id: links.id });
+      if (link) idBySampleId.set(sample.id, link.id);
     }
-  }
+
+    const clicks = dataset.clicks.flatMap((click) => {
+      const linkId = idBySampleId.get(click.linkId);
+      return linkId ? [{ ...click, linkId }] : [];
+    });
+    for (let i = 0; i < clicks.length; i += BATCH_SIZE) {
+      await tx
+        .insert(linkClicks)
+        .values(clicks.slice(i, i + BATCH_SIZE))
+        .onConflictDoUpdate({
+          target: linkClicks.id,
+          set: { clickedAt: sql`excluded.clicked_at` },
+        });
+    }
+  });
 }
 
 const entry = process.argv[1] ?? '';

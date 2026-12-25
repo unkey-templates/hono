@@ -20,6 +20,7 @@ import {
   unsupportedMediaType,
 } from './http/errors.js';
 import { logger } from './logger.js';
+import { createDemoRouter } from './routes/demo.js';
 import { createLinksRouter } from './routes/links.js';
 import { createMetaRouter } from './routes/meta.js';
 import { createRedirectRouter } from './routes/redirect.js';
@@ -100,7 +101,7 @@ export function createApp(): OpenAPIHono<{ Variables: AppVariables }> {
     '*',
     cors({
       origin: allowedOrigins === '*' ? '*' : allowedOrigins,
-      exposeHeaders: ['X-Request-Id'],
+      exposeHeaders: ['X-Request-Id', 'X-Demo-Source'],
     }),
   );
 
@@ -133,9 +134,10 @@ export function createApp(): OpenAPIHono<{ Variables: AppVariables }> {
     await next();
   });
 
-  // Public routes: /, /healthz, /r/:code, /openapi.json, /docs
+  // Public routes: /, /healthz, /demo/*, /r/:code, /openapi.json, /docs
   app.route('/', createMetaRouter());
   app.route('/', createRedirectRouter());
+  app.route('/demo', createDemoRouter());
 
   app.openAPIRegistry.registerComponent('securitySchemes', 'BearerAuth', {
     type: 'http',
