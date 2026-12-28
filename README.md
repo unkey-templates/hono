@@ -122,7 +122,7 @@ The gateway verifies the key, strips client-supplied `X-Unkey-*` headers, and fo
 
 ## Run locally
 
-You need Node.js 24 (see `.nvmrc`) and a running Postgres 17 database.
+You need Node.js 26.15.1 (see `.nvmrc`) and a running Postgres 17 database.
 
 ```bash
 cp .env.example .env
